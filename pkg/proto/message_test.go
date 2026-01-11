@@ -94,17 +94,17 @@ func TestPublishMessageUnmarshal_Valid(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if pub.Op != proto.OpPublish {
-		t.Errorf("expected OpPublish, got %v", pub.Op)
+	if pub.Op() != proto.OpPublish {
+	t.Errorf("expected OpPublish, got %v", pub.Op())
 	}
-	if pub.TxnID != 42 {
-		t.Errorf("expected txnID 42, got %v", pub.TxnID)
+	if pub.TxnID() != 42 {
+		t.Errorf("expected txnID 42, got %v", pub.TxnID())
 	}
-	if pub.RecordCount != 2 {
-		t.Errorf("expected recordCount 2, got %v", pub.RecordCount)
+	if pub.RecordCount() != 2 {
+		t.Errorf("expected recordCount 2, got %v", pub.RecordCount())
 	}
-	if len(pub.Payload) != 6 { // 6 bytes of record data
-		t.Errorf("expected payload len 6, got %v", len(pub.Payload))
+	if len(pub.Payload()) != 6 {
+		t.Errorf("expected payload len 6, got %v", len(pub.Payload()))
 	}
 }
 
@@ -138,7 +138,7 @@ func TestPublishMessageUnmarshal_ShortPayload(t *testing.T) {
 
 func TestPublishMessageUnmarshal_ZeroCopy(t *testing.T) {
 	// Construct a Message with 2 records (opaque)
-	payload := []byte{
+	raw := []byte{
 		0x00, 0x02, // recordCount = 2
 		'a', 'b', 'c', // record 1
 		'd', 'e', 'f', // record 2
@@ -147,7 +147,7 @@ func TestPublishMessageUnmarshal_ZeroCopy(t *testing.T) {
 	msg := &proto.Message{
 		Op:      proto.OpPublish,
 		TxnID:   42,
-		Payload: payload,
+		Payload: raw,
 	}
 
 	var pub proto.PublishMessage
@@ -155,28 +155,22 @@ func TestPublishMessageUnmarshal_ZeroCopy(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// pub.Payload should point into the same underlying array as msg.Payload
-	if &pub.Payload[0] != &msg.Payload[2] {
-		t.Errorf("payload is not zero-copy: expected starting at %p, got %p",
-			&msg.Payload[2], &pub.Payload[0])
+	payload := pub.Payload()
+
+	if &payload[0] != &msg.Payload[2] {
+		t.Errorf("payload is not zero-copy")
 	}
 
-	// Modify pub.Payload and ensure it affects msg.Payload (sanity check)
-	pub.Payload[0] = 'X'
+	payload[0] = 'X'
 	if msg.Payload[2] != 'X' {
-		t.Errorf("modifying pub.Payload did not affect msg.Payload")
+		t.Errorf("modifying payload did not affect msg.Payload")
 	}
 }
 
 
 func TestPublishMessage_Write_Valid(t *testing.T) {
 	payload := []byte{'a', 'b', 'c', 'd'}
-	pub := &proto.PublishMessage{
-		Op:          proto.OpPublish,
-		TxnID:       123,
-		RecordCount: 2,
-		Payload:     payload,
-	}
+	pub := proto.NewPublishMessage(123, 2, payload)
 
 	buf := make([]byte, 1024) // large enough
 	n, err := pub.Write(buf)
@@ -202,15 +196,15 @@ func TestPublishMessage_Write_Valid(t *testing.T) {
 
 	// Check TxnID
 	txnID := binary.BigEndian.Uint32(buf[offset:])
-	if txnID != pub.TxnID {
-		t.Errorf("expected TxnID %v, got %v", pub.TxnID, txnID)
+	if txnID != pub.TxnID() {
+		t.Errorf("expected TxnID %v, got %v", pub.TxnID(), txnID)
 	}
 	offset += 4
 
 	// Check recordCount
 	rc := binary.BigEndian.Uint16(buf[offset:])
-	if rc != pub.RecordCount {
-		t.Errorf("expected recordCount %v, got %v", pub.RecordCount, rc)
+	if rc != pub.RecordCount() {
+		t.Errorf("expected recordCount %v, got %v", pub.RecordCount(), rc)
 	}
 	offset += 2
 
@@ -226,12 +220,7 @@ func TestPublishMessage_Write_Valid(t *testing.T) {
 
 func TestPublishMessage_Write_ShortBuffer(t *testing.T) {
 	payload := []byte{'a', 'b', 'c'}
-	pub := &proto.PublishMessage{
-		Op:          proto.OpPublish,
-		TxnID:       1,
-		RecordCount: 1,
-		Payload:     payload,
-	}
+	pub := proto.NewPublishMessage(1, 1, payload)
 
 	buf := make([]byte, 5) // intentionally too small
 	n, err := pub.Write(buf)
@@ -244,13 +233,8 @@ func TestPublishMessage_Write_ShortBuffer(t *testing.T) {
 }
 
 func TestPublishMessage_Write_ZeroCopy(t *testing.T) {
-	payload := []byte{'x', 'y', 'z'}
-	pub := &proto.PublishMessage{
-		Op:          proto.OpPublish,
-		TxnID:       99,
-		RecordCount: 1,
-		Payload:     payload,
-	}
+	raw := []byte{'x', 'y', 'z'}
+	pub := proto.NewPublishMessage(99, 1, raw)
 
 	buf := make([]byte, 1024)
 	_, err := pub.Write(buf)
@@ -258,9 +242,101 @@ func TestPublishMessage_Write_ZeroCopy(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
+	payload := pub.Payload()
 	// Modify payload after write
-	pub.Payload[0] = 'A'
+	payload[0] = 'A'
 	if payload[0] != 'A' {
 		t.Errorf("expected zero-copy, payload not shared")
 	}
+}
+
+func TestOkMessageUnmarshal_Valid(t *testing.T) {
+	msg := &proto.Message{
+		Op:    proto.OpOk,
+		TxnID: 12345,
+	}
+
+	var ok proto.OkMessage
+	if err := ok.Unmarshal(msg); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ok.Op() != proto.OpOk {
+		t.Errorf("expected OpOk, got %v", ok.Op())
+	}
+
+	if ok.TxnID() != 12345 {
+		t.Errorf("expected TxnID 12345, got %v", ok.TxnID())
+	}
+}
+
+func TestOkMessageUnmarshal_IgnoresPayload(t *testing.T) {
+	msg := &proto.Message{
+		Op:      proto.OpOk,
+		TxnID:   7,
+		Payload: []byte("ignored"),
+	}
+
+	var ok proto.OkMessage
+	if err := ok.Unmarshal(msg); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if ok.TxnID() != 7 {
+		t.Errorf("expected TxnID 7, got %v", ok.TxnID())
+	}
+}
+
+func TestOkMessage_Write_Valid(t *testing.T) {
+	var ok proto.OkMessage = 99
+
+	buf := make([]byte, 64)
+	n, err := ok.Write(buf)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	offset := 0
+
+	// op
+	if buf[offset] != byte(proto.OpOk) {
+		t.Fatalf("expected OpOk, got %v", buf[offset])
+	}
+	offset++
+
+	// msgLen
+	msgLen := binary.BigEndian.Uint32(buf[offset:])
+	if msgLen != 0 {
+		t.Fatalf("expected msgLen 0, got %v", msgLen)
+	}
+	offset += 4
+
+	// txnID
+	txnID := binary.BigEndian.Uint32(buf[offset:])
+	if txnID != 99 {
+		t.Fatalf("expected txnID 99, got %v", txnID)
+	}
+	offset += 4
+
+	if n != offset {
+		t.Fatalf("expected n=%v, got %v", offset, n)
+	}
+}
+
+func TestOkMessage_Write_ShortBuffer(t *testing.T) {
+	var ok proto.OkMessage = 1
+
+	buf := make([]byte, 3) // too small
+	n, err := ok.Write(buf)
+
+	if err != io.ErrShortBuffer {
+		t.Fatalf("expected io.ErrShortBuffer, got %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("expected n=0, got %v", n)
+	}
+}
+
+func TestOkMessage_ImplementsWireMessage(t *testing.T) {
+	var _ proto.WireMessage = (*proto.OkMessage)(nil)
 }

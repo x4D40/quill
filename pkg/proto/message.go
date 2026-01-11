@@ -11,25 +11,28 @@ type Op uint8
 
 // List of message operations
 const (
-	OpOk Op = 	iota
-	OpPublish  	// producer → broker
-	OpNotify   	// broker → consumer
-	OpSubscribe // consumer → broker
-	OpFetch     // consumer → broker
-	OpAck       // consumer → broker
+	OpOk Op = iota
+	OpPublish
+	OpNotify
+	OpSubscribe
+	OpFetch
+	OpAck
 )
 
-type MessageWriter interface {
+type WireMessage interface {
 	Op() Op
 	TxnID() uint32
 	Write(buf []byte) (n int, err error)
 }
 
-// Message represents a generic wire message envelope
+// --------------------
+// Envelope
+// --------------------
+
 type Message struct {
-	Op      Op     // operation type
-	TxnID   uint32 // transaction ID (0 = no reply expected)
-	Payload []byte // rest of the message
+	Op      Op
+	TxnID   uint32
+	Payload []byte // zero-copy slice
 }
 
 // Errors
@@ -37,112 +40,148 @@ var (
 	ErrMessageTooShort = errors.New("message too short to parse envelope")
 	ErrMsgLenMismatch  = errors.New("msgLen does not match actual payload length")
 	ErrUnknownOp       = errors.New("unknown op")
-	ErrOpMismatch 		 = errors.New("opcode mismatch")
+	ErrOpMismatch      = errors.New("opcode mismatch")
 )
 
-// Unmarshal parses the Message from buf and fills the receiver.
-// Expects layout: [op u8][msgLen u32][txnID u32][payload...]
+// Unmarshal parses the Message envelope.
+// Layout: [op u8][msgLen u32][txnID u32][payload...]
 func (m *Message) Unmarshal(buf []byte) error {
-	// Minimum length = op(1) + msgLen(4) + txnID(4)
 	if len(buf) < 1+4+4 {
 		return ErrMessageTooShort
 	}
 
 	op := Op(buf[0])
 	switch op {
-	case OpPublish, OpNotify, OpSubscribe, OpFetch, OpAck:
-		// valid
+	case OpPublish, OpNotify, OpSubscribe, OpFetch, OpAck, OpOk:
 	default:
 		return ErrUnknownOp
 	}
-	m.Op = op
 
 	msgLen := binary.BigEndian.Uint32(buf[1:5])
-
-	// Ensure buffer contains entire payload
 	if len(buf[9:]) < int(msgLen) {
 		return ErrMsgLenMismatch
 	}
 
+	m.Op = op
 	m.TxnID = binary.BigEndian.Uint32(buf[5:9])
-	m.Payload = buf[9 : 9+msgLen] // zero-copy slice
-
+	m.Payload = buf[9 : 9+msgLen]
 	return nil
 }
 
-// PUBLISH
+// --------------------
+// Publish
+// --------------------
 
 type PublishMessage struct {
-	Op          Op
-	TxnID       uint32
-	RecordCount uint16
-	Payload     []byte // raw bytes of all records; opaque to broker
+	txnID       uint32
+	recordCount uint16
+	payload     []byte
+}
+
+func NewPublishMessage(txnID uint32, recordCount uint16, payload []byte) PublishMessage {
+	return PublishMessage{
+		txnID:       txnID,
+		recordCount: recordCount,
+		payload:     payload,
+	}
+}
+
+func (p *PublishMessage) Op() Op {
+	return OpPublish
+}
+
+func (p *PublishMessage) TxnID() uint32 {
+	return p.txnID
+}
+
+func (p *PublishMessage) RecordCount() uint16 {
+	return p.recordCount
+}
+
+func (p *PublishMessage) Payload() []byte {
+	return p.payload
 }
 
 func (p *PublishMessage) Unmarshal(msg *Message) error {
 	if msg.Op != OpPublish {
 		return ErrOpMismatch
 	}
-	if len(msg.Payload) < 2 { // at least recordCount
+	if len(msg.Payload) < 2 {
 		return ErrMessageTooShort
 	}
 
-	p.Op = msg.Op
-	p.TxnID = msg.TxnID
-	p.RecordCount = binary.BigEndian.Uint16(msg.Payload[:2])
-	p.Payload = msg.Payload[2:] // the rest is opaque records
+	p.txnID = msg.TxnID
+	p.recordCount = binary.BigEndian.Uint16(msg.Payload[:2])
+	p.payload = msg.Payload[2:]
 	return nil
 }
 
 func (p *PublishMessage) Write(buf []byte) (n int, err error) {
-	msgLen := 2 + len(p.Payload)
+	msgLen := 2 + len(p.payload)
 	totalLen := 1 + 4 + 4 + msgLen
 	if len(buf) < totalLen {
-			return 0, io.ErrShortBuffer
+		return 0, io.ErrShortBuffer
 	}
 
 	offset := 0
-	buf[offset] = byte(p.Op)
+	buf[offset] = byte(OpPublish)
 	offset++
+
 	binary.BigEndian.PutUint32(buf[offset:], uint32(msgLen))
 	offset += 4
-	binary.BigEndian.PutUint32(buf[offset:], p.TxnID)
+
+	binary.BigEndian.PutUint32(buf[offset:], p.txnID)
 	offset += 4
-	binary.BigEndian.PutUint16(buf[offset:], p.RecordCount)
+
+	binary.BigEndian.PutUint16(buf[offset:], p.recordCount)
 	offset += 2
-	copy(buf[offset:], p.Payload)
-	offset += len(p.Payload)
+
+	copy(buf[offset:], p.payload)
+	offset += len(p.payload)
 
 	return offset, nil
 }
 
+// --------------------
 // OK
+// --------------------
 
-type OkMessage struct {
-	Op		Op
-	TxnID	uint32
+type OkMessage uint32
+
+func NewOkMessage(txnID uint32) OkMessage {
+	return OkMessage(txnID)
+}
+
+func (o *OkMessage) Unmarshal(msg *Message) error {
+	*o = OkMessage(msg.TxnID)
+
+	return nil
+}
+
+func (o *OkMessage) Op() Op {
+	return OpOk
+}
+
+func (o *OkMessage) TxnID() uint32 {
+	return uint32(*o)
 }
 
 func (o *OkMessage) Write(buf []byte) (n int, err error) {
-	const msgLen = 0 // OK message has no body
-	const totalLen = 1 + 4 + 4 // op + msgLen u32 + txnID
+	const msgLen = 0
+	const totalLen = 1 + 4 + 4
 
 	if len(buf) < totalLen {
 		return 0, io.ErrShortBuffer
 	}
 
 	offset := 0
-
-	// op
-	buf[offset] = byte(o.Op)
+	buf[offset] = byte(OpOk)
 	offset++
 
-	// msgLen (always 0)
 	binary.BigEndian.PutUint32(buf[offset:], msgLen)
 	offset += 4
 
-	// txnID
-	binary.BigEndian.PutUint32(buf[offset:], o.TxnID)
+	binary.BigEndian.PutUint32(buf[offset:], uint32(*o))
 	offset += 4
 
 	return offset, nil
