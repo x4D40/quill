@@ -1,9 +1,7 @@
 package storage
 
 import (
-	"encoding/binary"
 	"errors"
-	"hash/crc32"
 	"time"
 
 	"github.com/x4D40/quill/internal/syncx"
@@ -11,7 +9,6 @@ import (
 
 
 type ringEntry struct {
-	topic  []byte
 	data   []byte
 	future *syncx.Future[RecordID]
 }
@@ -61,11 +58,10 @@ func NewWriter(cfg WriterConfig) (*Writer, error) {
 	return w, nil
 }
 
-func (w *Writer) Write(topic, data []byte) *syncx.Future[RecordID] {
+func (w *Writer) Write(data []byte) *syncx.Future[RecordID] {
 	fut := syncx.NewFuture[RecordID]()
 
 	ok := w.ring.TryEnqueue(ringEntry{
-		topic:  topic,
 		data:   data,
 		future: fut,
 	})
@@ -125,27 +121,6 @@ func (w *Writer) rotate() {
 	w.segment = seg
 }
 
-func serializeRow(topic []byte, payload []byte) []byte {
-	topicLen := len(topic)
-	payloadLen := len(payload)
-
-	crcBuf := make([]byte, 2+topicLen+payloadLen)
-	binary.BigEndian.PutUint16(crcBuf[0:2], uint16(topicLen))
-	copy(crcBuf[2:2+topicLen], topic)
-	copy(crcBuf[2+topicLen:], payload)
-
-	crc := crc32.ChecksumIEEE(crcBuf)
-
-	totalLen := 4 + len(crcBuf) // CRC(4) + topicLen+topic+payload
-
-	buf := make([]byte, 4+totalLen)
-	binary.BigEndian.PutUint32(buf[0:4], uint32(totalLen)) // length
-	binary.BigEndian.PutUint32(buf[4:8], crc)              // crc
-	copy(buf[8:], crcBuf)                                  // topic + payload
-
-	return buf
-}
-
 func (w *Writer) drain() {
 	for {
 		e, ok := w.ring.Dequeue()
@@ -153,15 +128,13 @@ func (w *Writer) drain() {
 			return
 		}
 
-		serialized := serializeRow(e.topic, e.data)
-
-		if w.segment.bytes+int64(len(serialized)) > w.cfg.MaxSegmentSize {
+		if w.segment.bytes+int64(len(e.data)) > w.cfg.MaxSegmentSize {
 			w.flush()
 			w.rotate()
 		}
 
 		offset := uint32(len(w.memBuf))
-		w.memBuf = append(w.memBuf, serialized...)
+		w.memBuf = append(w.memBuf, e.data...)
 
 		recordID := MakeRecordID(
 			w.segment.id,
