@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"io"
 	"math"
 	"net"
 )
@@ -15,8 +16,8 @@ var (
 )
 
 const (
-	maxMessagesPerFrame = math.MaxUint16
-	maxFrameSize        = math.MaxUint32
+	MaxMessagesPerFrame = math.MaxUint16
+	MaxFrameSize        = 1 * 1024 * 1024 // 1 MB per frame
 )
 
 // WriteFrame writes a frame containing the given messages to the connection.
@@ -26,11 +27,11 @@ const (
 // [msgCount u16]
 // [messages...]
 // [crc32 u32]
-func WriteFrame(conn net.Conn, messages [][]byte) error {
+func WriteFrame(conn io.Writer, messages [][]byte) error {
 	if len(messages) == 0 {
 		return nil
 	}
-	if len(messages) > maxMessagesPerFrame {
+	if len(messages) > MaxMessagesPerFrame {
 		return ErrTooManyMessages
 	}
 
@@ -40,12 +41,12 @@ func WriteFrame(conn net.Conn, messages [][]byte) error {
 		messagesLen += len(m)
 	}
 
-	if uint64(messagesLen)+10 > maxFrameSize { // 10 = header without frameLen + crc
-		return ErrFrameTooLarge
-	}
-
 	const frameHeaderLen = 4 + 2 + 2 // frameLen u32 + flags u16 + msgCount u16
 	const frameTrailerLen = 4        // crc32
+
+	if uint64(messagesLen)+frameHeaderLen-4+frameTrailerLen > MaxFrameSize-4 {
+    return ErrFrameTooLarge
+	}
 
 	frameLen := uint32(frameHeaderLen-4 + messagesLen + frameTrailerLen) // excludes frameLen itself
 
@@ -78,7 +79,7 @@ func WriteFrame(conn net.Conn, messages [][]byte) error {
 }
 
 // writeAll writes all buffers in iov to conn, handling partial writes.
-func writeAll(conn net.Conn, bufs net.Buffers) error {
+func writeAll(conn io.Writer, bufs net.Buffers) error {
 
 	for len(bufs) > 0 {
 		n, err := bufs.WriteTo(conn)

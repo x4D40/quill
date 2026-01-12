@@ -250,6 +250,41 @@ func TestPublishMessage_Write_ZeroCopy(t *testing.T) {
 	}
 }
 
+func TestPublishMessage_Write_TooLarge(t *testing.T) {
+	// Build a payload slightly larger than maxMessageSize
+	payload := make([]byte, proto.MaxMessageSize+1-2) // 2 bytes for recordCount
+	pub := proto.NewPublishMessage(1, 1, payload)
+
+	buf := make([]byte, proto.MaxMessageSize+10) // large enough buffer
+
+	_, err := pub.Write(buf)
+	if err == nil {
+		t.Fatal("expected error for message exceeding max size, got nil")
+	}
+
+	if err != proto.ErrMsgTooLarge {
+		t.Fatalf("expected proto.ErrMsgTooLarge for oversized message, got %v", err)
+	}
+}
+
+func TestPublishMessage_Write_MaxSizeBoundary(t *testing.T) {
+	// Payload size = maxMessageSize - header
+	payload := make([]byte, proto.MaxMessageSize-11)
+	pub := proto.NewPublishMessage(42, 1, payload)
+
+	buf := make([]byte, proto.MaxMessageSize)
+
+	n, err := pub.Write(buf)
+	if err != nil {
+		t.Fatalf("unexpected error writing max-size message: %v", err)
+	}
+
+	// The number of bytes written should exactly match maxMessageSize
+	if n != proto.MaxMessageSize {
+		t.Fatalf("expected written bytes %d, got %d", proto.MaxMessageSize, n)
+	}
+}
+
 func TestOkMessageUnmarshal_Valid(t *testing.T) {
 	msg := &proto.Message{
 		Op:    proto.OpOk,
@@ -340,3 +375,4 @@ func TestOkMessage_Write_ShortBuffer(t *testing.T) {
 func TestOkMessage_ImplementsWireMessage(t *testing.T) {
 	var _ proto.WireMessage = (*proto.OkMessage)(nil)
 }
+

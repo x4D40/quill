@@ -6,6 +6,10 @@ import (
 	"io"
 )
 
+const (
+	MaxMessageSize = 512 * 1024 // 512 KB per single message/record batch
+)
+
 // Op defines the type of a Message
 type Op uint8
 
@@ -41,6 +45,7 @@ var (
 	ErrMsgLenMismatch  = errors.New("msgLen does not match actual payload length")
 	ErrUnknownOp       = errors.New("unknown op")
 	ErrOpMismatch      = errors.New("opcode mismatch")
+	ErrMsgTooLarge 		 = errors.New("message too large")
 )
 
 // Unmarshal parses the Message envelope.
@@ -117,8 +122,13 @@ func (p *PublishMessage) Unmarshal(msg *Message) error {
 }
 
 func (p *PublishMessage) Write(buf []byte) (n int, err error) {
-	msgLen := 2 + len(p.payload)
-	totalLen := 1 + 4 + 4 + msgLen
+	msgLen := 2 + len(p.payload) // 2 bytes for recordCount + payload
+
+	if msgLen > MaxMessageSize {
+		return 0, ErrMsgTooLarge
+	}
+
+	totalLen := 1 + 4 + 4 + msgLen // op + msgLen + txnID + payload
 	if len(buf) < totalLen {
 		return 0, io.ErrShortBuffer
 	}

@@ -5,17 +5,18 @@ import (
 	"time"
 
 	"github.com/x4D40/quill/internal/syncx"
+	"github.com/x4D40/quill/pkg/proto"
 )
 
 
 type ringEntry struct {
 	data   []byte
-	future *syncx.Future[RecordID]
+	future *syncx.Future[proto.RecordID]
 }
 
 type pendingWrite struct {
-	fut   *syncx.Future[RecordID]
-	value RecordID
+	fut   *syncx.Future[proto.RecordID]
+	value proto.RecordID
 }
 
 type WriterConfig struct {
@@ -58,8 +59,8 @@ func NewWriter(cfg WriterConfig) (*Writer, error) {
 	return w, nil
 }
 
-func (w *Writer) Write(data []byte) *syncx.Future[RecordID] {
-	fut := syncx.NewFuture[RecordID]()
+func (w *Writer) Write(data []byte) *syncx.Future[proto.RecordID] {
+	fut := syncx.NewFuture[proto.RecordID]()
 
 	ok := w.ring.TryEnqueue(ringEntry{
 		data:   data,
@@ -136,7 +137,7 @@ func (w *Writer) drain() {
 		offset := uint32(len(w.memBuf))
 		w.memBuf = append(w.memBuf, e.data...)
 
-		recordID := MakeRecordID(
+		recordID := proto.NewRecordID(
 			w.segment.id,
 			w.segment.offset+offset,
 		)
